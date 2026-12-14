@@ -14,9 +14,9 @@ The four-state FSM moves through **IDLE → START → DATA → STOP**. On a risi
 
 ## What the testbench checks
 
-The testbench requests `8'hFF`, changes the input to `8'h00` after acceptance, then pulses a second request for `8'hA6` during transmission. It saves the expected byte on the acceptance edge and independently reconstructs the transmitted byte by sampling the serial wire at the center of each data bit. It checks the reconstructed byte against the saved value and checks that the stop bit is high.
+The testbench sends `8'hFF`, changes the input to `8'h00` after acceptance, and pulses a request for `8'hA6` while TX is busy. It requests `8'hA6` again once TX returns to idle. For each accepted request, the testbench saves the byte and independently reconstructs it by sampling the serial line at the center of each data bit. The mixed-bit `8'hA6` pattern exercises LSB-first ordering.
 
-In the committed waveform, the first frame starts at **25 ns**, the stop-bit sample is high at **9525 ns**, and `busy` falls at **10025 ns**. The reconstructed byte is `8'hFF`.
+The test checks both bytes and stop bits, then confirms `busy` is low after the second frame. The passing run decodes `8'hFF` and `8'hA6` and finishes at **20040 ns**. A separate run with the final request withheld confirmed that the test reports a timeout at **28000 ns** if the second frame is missing.
 
 ## Run the simulation
 
@@ -34,7 +34,7 @@ The testbench includes the transmitter source. In GTKWave, compare `data`, `expe
 
 - [x] **Implement TX RTL** with byte capture, bit timing, frame generation, and busy signaling.
 - [x] **Simulate a directed TX test** with automatic byte and stop-bit checks while the input changes and a second request arrives during transmission.
-- [ ] **Extend TX verification** to consecutive accepted frames and mixed-bit bytes that expose bit-order errors.
+- [x] **Verify two successive TX frames** with a mixed-bit byte, a final idle check, and a missing-frame timeout.
 - [ ] **Build RX RTL** with input synchronization, start-bit validation, midpoint sampling, byte reconstruction, a data-valid indication, and framing-error detection.
 - [ ] **Verify RX and the complete transceiver** with a self-checking RX testbench and TX-to-RX loopback. Exercise valid frames, consecutive bytes, and an invalid stop bit.
 - [ ] **Run on Spartan-7 hardware**: select the baud rate for the board clock, add clock and pin constraints, run Vivado synthesis and implementation, check timing, generate the bitstream, and demonstrate the PC-to-FPGA echo.
