@@ -75,7 +75,7 @@ initial begin                                      //TRANSMISSION INTEGRITY CHEC
         $fatal(1, "Data corrupted : %h", sampled_byte);
     end
     end
-    data_done = 1;                               //This flag is only set when both data bytes have been transmitted intact.
+    data_done = 1;                               //This flag is only set when both (data) bytes have been transmitted intact.
 end
 
 initial begin
@@ -88,7 +88,7 @@ end
 initial begin
     repeat(2) begin
     @(negedge tx);
-    #9995 $strobe("busy at %0d ns = %b", $time, busy);        // Observe return to idle
+    #9995 $strobe("busy at %0d ns = %b", $time, busy);        // Observes return to idle
     #10 $display("busy at %0d = %b", $time, busy);
     end
     busy_done = 1;

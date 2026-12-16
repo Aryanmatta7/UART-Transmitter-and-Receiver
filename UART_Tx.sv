@@ -4,17 +4,21 @@ module UART_Tx (
     output logic       tx, busy
 );
 
-    reg [6:0] baud_count;
     reg [2:0] bit_index;
     reg [7:0] tx_data;
     reg [2:0] state;
+
+   parameter integer CLKS_PER_BIT = 100;                       //CONFIGURABLE BAUD RATE
+   localparam integer COUNT_WIDTH = $clog2(CLKS_PER_BIT);
+
+   logic [COUNT_WIDTH-1:0] baud_count;
 
     parameter S1 = 3'd1,
               S2 = 3'd2,
               S3 = 3'd3,
               S4 = 3'd4;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin              //TRANSMITTER FSM
         if (rst) begin
             baud_count <= 0;
             bit_index  <= 0;
@@ -29,7 +33,7 @@ module UART_Tx (
                 end
 
                 S2: begin  // START
-                    if (baud_count == 99) begin
+                    if (baud_count == (CLKS_PER_BIT - 1)) begin
                         baud_count <= 0;
                         state      <= S3;
                     end else begin
@@ -38,7 +42,7 @@ module UART_Tx (
                 end
 
                 S3: begin  // DATA
-                    if (baud_count < 99) begin
+                    if (baud_count < CLKS_PER_BIT - 1) begin
                         baud_count <= baud_count + 1;
                     end else if (bit_index < 7) begin
                         bit_index  <= bit_index + 1;
@@ -51,7 +55,7 @@ module UART_Tx (
                 end
 
                 S4: begin  // STOP
-                    if (baud_count == 99) begin
+                    if (baud_count == (CLKS_PER_BIT - 1)) begin
                         baud_count <= 0;
                         state      <= S1;
                     end else begin
