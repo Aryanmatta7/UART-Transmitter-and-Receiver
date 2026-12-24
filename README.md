@@ -1,8 +1,8 @@
 # UART Transmitter and Receiver in SystemVerilog
 
-An **8N1 UART** built from a transmitter (TX) and a receiver (RX), with self-checking SystemVerilog testbenches. Both modules use configurable bit timing. The receiver synchronizes the serial input, checks the start and stop bits, and delivers the received byte with a `data_valid` pulse.
+An **8N1 UART** built from a transmitter (TX) and a receiver (RX), with self-checking SystemVerilog testbenches. Both modules use configurable bit timing. The receiver synchronizes the serial input, checks the start and stop bits, and delivers the received byte with a `data_valid` pulse. The `UART_Echo` wrapper sends each received byte back over the serial output when TX is idle.
 
-**Current status** · The RTL has passed two-byte loopback tests at **100** and **868 clocks per bit**. The next milestone is a serial echo demo on the **SP7-MINI Spartan-7 FPGA** using Vivado and a PC terminal.
+**Current status** · TX-to-RX loopback passed at **100 and 868 clocks per bit**. The two-byte serial echo passed at **868 clocks per bit**, approximately **115200 baud** with the 100 MHz simulation clock. The final milestone is hardware validation on the **SP7-MINI Spartan-7 FPGA** using Vivado and a PC terminal.
 
 ## How a UART frame works
 
@@ -83,6 +83,22 @@ At 100 clocks per bit, RX checks the start bit **50 clocks** after detecting the
 
 The shared-clock loopback also showed the synchronizer’s effect on latency. At 100 clocks per bit, adding the synchronizer moved the first `data_valid` pulse from **9535 ns** to **9555 ns**, a difference of two clock cycles.
 
+### Serial echo
+
+`UART_Echo` exposes `clk`, `rst`, `uart_rx`, and `uart_tx`. The PC sends serial bits into `uart_rx`. The receiver assembles the byte and passes it to TX over the internal 8-bit `echo_data` signal. Echo control raises `send_req` when `data_valid` is high and `busy` is low. TX serializes the byte and returns it on `uart_tx`.
+
+```mermaid
+flowchart LR
+    pc_tx[PC serial TX] -->|uart_rx| rx[FPGA UART RX]
+    rx -->|8-bit echo_data| tx[FPGA UART TX]
+    rx -->|data_valid| control[Echo control]
+    tx -->|busy| control
+    control -->|send_req| tx
+    tx -->|uart_tx| pc_rx[PC serial RX]
+```
+
+The wrapper handles one byte at a time. Send the next byte after the previous echo finishes. If RX pulses `data_valid` while TX is busy, that byte is dropped.
+
 ## Verification performed
 
 ### TX in isolation
@@ -120,6 +136,19 @@ The first integration test sent `A6` through TX and RX. The two-byte test then s
 
 The last data bit of `35` is `0`, so this test also puts a visible rising edge on the wire at the start of its stop bit.
 
+### End-to-end serial echo
+
+The testbench acts as a PC at the serial pins. Its driver sends a start bit, eight data bits LSB first, and a stop bit on `uart_rx`. The checker waits for the falling edge of `uart_tx`, waits **13020 ns** to reach the center of data bit 0, then samples every **8680 ns**. It checks the reconstructed byte and the high stop bit separately.
+
+| Test | Observed result |
+| --- | --- |
+| Single-byte echo | `A6` came back with a high stop bit at **164965 ns**. |
+| Two-byte echo on one reset | `A6` passed at **164965 ns** and `35` passed at **334265 ns**. The run finished at **338605 ns**, after the second echoed stop bit. |
+| Wrong byte | In a separate test run, sending `36` while expecting `35` triggered the byte-mismatch error. |
+| Missing second echo | In a separate test run, withholding the second input frame let `A6` pass and triggered the timeout at **400000 ns**. |
+
+The checked-in echo testbench runs the two-byte case. After checking the first echoed stop bit, it waits another **4340 ns** and sets `first_echo_done` so the driver can start the second frame.
+
 ## Debugging notes
 
 | Issue encountered | What fixed it |
@@ -130,6 +159,16 @@ The last data bit of `35` is `0`, so this test also puts a visible rising edge o
 | A testbench could wait forever for a flag or a start edge. | An independent timeout reports missing activity while the event-driven checker waits. The short-pulse test deliberately expects silence, so it passes after its observation window and fails immediately if either flag rises. |
 | The first loopback had incorrect connections. | Correcting the positional RX port order and connecting TX’s output to RX’s input gave the serial line one driver. |
 | Both bytes matched after the timing refactor, but they arrived 490 ns early. | The RX start-check branch used the wrong counter condition and exited after one clock. Comparing `baud_count` with the actual half-bit threshold restored midpoint sampling. Checking the timestamps exposed a bug that a byte comparison alone missed. |
+
+### Echo wrapper and testbench
+
+| Issue encountered | What fixed it |
+| --- | --- |
+| The first wrapper put signal connections inside `#(...)` and mixed positional and named ports. | The `#(...)` list now overrides `CLKS_PER_BIT`. Each instance connects its signals by name, with RX driving the shared byte and the wrapper generating `send_req` from `data_valid` and `busy`. |
+| Icarus Verilog reported a missing root module or source file. | The `-s` argument uses the module name inside the file. The wrapper module is `UART_Echo` in `UART_Echo_Top.sv`, and the testbench module is `UART_Echo_test` in `UART_Echo_Top_tb.sv`. |
+| The input start bit was one clock cycle short, and the first timeout expired before the echo could start. | The input driver now holds each bit for **8680 ns**. The two-byte test allows **400000 ns** for both echoes to complete. |
+| Sending the two input frames back to back could drop the second byte. | TX could still be busy when RX pulsed `data_valid` for the second byte. The checker now signals `first_echo_done` after the first echoed stop bit finishes, and the driver waits for it. |
+| A correctly echoed `A6` could be compared against `35`. | The driver could update `data` before the checker compared the first echo. The checker now selects the expected byte by frame index and reports byte mismatches and stop-bit errors separately. |
 
 ## Run the simulations
 
@@ -147,9 +186,15 @@ if ($LASTEXITCODE -eq 0) { vvp .\UART_Rx_tb.vvp }
 # TX-to-RX loopback
 iverilog -g2012 -s UART_Tx_Rx -o UART_Tx_Rx_tb.vvp UART_Tx_Rx_tb.sv
 if ($LASTEXITCODE -eq 0) { vvp .\UART_Tx_Rx_tb.vvp }
+
+# End-to-end serial echo
+iverilog -g2012 -s UART_Echo_test -o UART_Echo_test.vvp UART_Echo_Top_tb.sv
+if ($LASTEXITCODE -eq 0) { vvp .\UART_Echo_test.vvp }
 ```
 
 The loopback testbench uses `BIT_CLKS = 868`. Set it to `100` and recompile to reproduce the default-timing result. To inspect the latest loopback waveform in GTKWave, run `gtkwave .\UART_Tx_Rx.vcd` and add `send_req`, `busy`, `tx`, `Rx1.rx_sync`, `rx_data`, `data_valid`, and `framing_error`.
+
+For the echo waveform, run `gtkwave .\UART_Echo_Top.vcd` and add `uart_rx`, `uart_tx`, and `first_echo_done`. Expand `DUT` to see how `data_valid`, `busy`, and `send_req` relate to the outgoing frame.
 
 ## Repository files
 
@@ -160,12 +205,14 @@ The loopback testbench uses `BIT_CLKS = 868`. Set it to `100` and recompile to r
 | [UART_Tx_tb.sv](UART_Tx_tb.sv) | Directed TX stimulus and self-checking serial comparisons |
 | [UART_Rx_tb.sv](UART_Rx_tb.sv) | Directed RX stimulus and false-start recovery check |
 | [UART_Tx_Rx_tb.sv](UART_Tx_Rx_tb.sv) | Two-byte TX-to-RX loopback testbench |
-| `UART_Tx.vcd`, `UART_Rx.vcd`, `UART_Tx_Rx.vcd` | Recorded simulation waveforms |
+| [UART_Echo_Top.sv](UART_Echo_Top.sv) | `UART_Echo` wrapper connecting the receiver and transmitter |
+| [UART_Echo_Top_tb.sv](UART_Echo_Top_tb.sv) | Self-checking serial echo testbench |
+| `UART_Tx.vcd`, `UART_Rx.vcd`, `UART_Tx_Rx.vcd`, `UART_Echo_Top.vcd` | Recorded simulation waveforms |
 | `*.vvp`, `*.svvp` | Generated Icarus Verilog simulation files |
 
 ## Next milestone · Spartan-7 serial echo
 
-- [ ] Build an echo top module that accepts bytes from FPGA RX and returns them through FPGA TX.
+- [x] Build the echo wrapper and verify that `A6` and `35` return in order in simulation.
 - [ ] Confirm the board clock frequency and UART pins, then choose `CLKS_PER_BIT` for the selected terminal baud and add the Vivado constraints.
 - [ ] Run synthesis and implementation, review timing, and generate a bitstream.
 - [ ] Program the SP7-MINI and verify that a byte sent from a PC serial terminal comes back with local echo disabled.
