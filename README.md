@@ -50,8 +50,6 @@ stateDiagram-v2
 
 ### Receiver
 
-The physical `rx` input may change between clock edges. A two-flop synchronizer gives the first flop time to settle before the FSM reads the second flop’s output, `rx_sync`. Both flops reset high to match the UART idle level.
-
 After seeing `rx_sync` low in `IDLE`, RX waits half a bit period and checks the line again. A high level at that point cancels the candidate start. If it is still low, RX samples the eight data bits one bit period apart and then samples the stop bit. A high stop bit produces a one-clock `data_valid` pulse. A low stop bit produces a one-clock `framing_error` pulse and leaves `data_valid` low. Use `data_valid` to decide when to read `rx_data`, because the register fills one bit at a time.
 
 ```mermaid
@@ -67,6 +65,23 @@ stateDiagram-v2
     RX_DATA --> RX_STOP: Eighth data bit sampled
     RX_STOP --> RX_IDLE: Sample stop and pulse valid or error
 ```
+
+#### Two-flop synchronizer
+
+The incoming UART signal can change at any time. If it changes very close to a rising edge of the FPGA clock, the first flip-flop can take longer than usual to settle to `0` or `1`. This is called **metastability**.
+
+A **two-flop synchronizer** is two flip-flops connected in series and driven by the same clock. On each rising edge, the first flip-flop (`rx_meta`) samples the UART pin, and the second (`rx_sync`) samples the previous value of `rx_meta`. This gives the first flip-flop about one clock cycle to settle and reduces the chance of an unstable value reaching the receiver.
+
+```mermaid
+flowchart LR
+    pin["UART RX pin (rx)"] --> first["First flip-flop (rx_meta)"]
+    first --> second["Second flip-flop (rx_sync)"]
+    second --> fsm["Receiver state machine"]
+    clk["FPGA clock (clk)"] -.-> first
+    clk -.-> second
+```
+
+The receiver state machine reads only `rx_sync` for the start, data, and stop bits. It starts measuring bit timing when it sees the start bit on `rx_sync`. Both flip-flops reset to `1`, which matches the UART line’s idle level.
 
 ### Configurable bit timing
 
